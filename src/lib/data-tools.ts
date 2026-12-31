@@ -3,24 +3,33 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { toast } from "sonner";
 import { bulkInsert } from "@/lib/data-hooks";
+import {
+  buildSafeCsvRows,
+  validateCsvImport,
+  type CsvColumnDef,
+  type CsvRowError,
+  type CsvValidationConfig,
+} from "@/lib/csv-tools";
 
-export type ColumnDef<T> = {
-  key: keyof T & string;
-  label: string;
-  format?: (v: any, row: T) => string;
-};
+export type ColumnDef<T> = CsvColumnDef<T>;
+export type { CsvRowError, CsvValidationConfig };
 
-export function exportCsv<T extends Record<string, any>>(filename: string, rows: T[], columns: ColumnDef<T>[]) {
-  const data = rows.map((r) => {
-    const o: Record<string, any> = {};
-    for (const c of columns) o[c.label] = c.format ? c.format(r[c.key], r) : (r[c.key] ?? "");
-    return o;
-  });
-  const csv = Papa.unparse(data);
+export function exportCsv<T extends Record<string, any>>(
+  filename: string,
+  rows: T[],
+  columns: ColumnDef<T>[],
+) {
+  const safeData = buildSafeCsvRows(rows, columns);
+  const csv = Papa.unparse(safeData);
   downloadBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), `${filename}.csv`);
 }
 
-export function exportPdf<T extends Record<string, any>>(title: string, rows: T[], columns: ColumnDef<T>[]) {
+export function exportPdf<T extends Record<string, any>>(
+  title: string,
+  rows: T[],
+  columns: ColumnDef<T>[],
+  options?: { subtitle?: string },
+) {
   const doc = new jsPDF({ orientation: "landscape" });
   const now = new Date().toLocaleString();
   doc.setFontSize(16);
@@ -29,11 +38,20 @@ export function exportPdf<T extends Record<string, any>>(title: string, rows: T[
   doc.text(title, 14, 22);
   doc.setFontSize(8);
   doc.setTextColor(120);
-  doc.text(`Generated ${now} · ${rows.length} record(s)`, 14, 27);
+  const metaLine = [
+    `Generated ${now}`,
+    `${rows.length} record(s)`,
+    options?.subtitle,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  doc.text(metaLine, 14, 27);
   doc.setTextColor(0);
   autoTable(doc, {
     head: [columns.map((c) => c.label)],
-    body: rows.map((r) => columns.map((c) => String(c.format ? c.format(r[c.key], r) : (r[c.key] ?? "")))),
+    body: rows.map((r) =>
+      columns.map((c) => String(c.format ? c.format(r[c.key], r) : (r[c.key] ?? ""))),
+    ),
     startY: 32,
     styles: { fontSize: 8, cellPadding: 2 },
     headStyles: { fillColor: [23, 23, 23], textColor: 255 },
@@ -45,96 +63,85 @@ export function exportPdf<T extends Record<string, any>>(title: string, rows: T[
 function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
-  a.href = url; a.download = filename;
-  document.body.appendChild(a); a.click(); a.remove();
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
   URL.revokeObjectURL(url);
 }
 
-export async function importCsv(
+export interface CsvImportOutcome {
+  inserted: number;
+  failed: number;
+  errors: CsvRowError[];
+}
+
+export async function importCsvValidated<T extends Record<string, unknown>>(
   table: string,
   file: File,
-  transform?: (row: Record<string, any>) => Record<string, any> | null,
-  requiredColumns?: string[],
-): Promise<{ inserted: number; failed: number }> {
-  // Reject non-CSV files immediately
+  config: CsvValidationConfig<T>,
+  customInsert?: (rows: T[]) => Promise<{ inserted: number; failed: number }>,
+): Promise<CsvImportOutcome> {
   if (!file.name.toLowerCase().endsWith(".csv") && !file.type.includes("csv")) {
-    toast.error("Invalid file type. Please upload a .csv file.");
-    return { inserted: 0, failed: 0 };
+    const err = { rowNumber: 1, messages: ["Invalid file type. Please upload a .csv file."] };
+    toast.error(err.messages[0]);
+    return { inserted: 0, failed: 1, errors: [err] };
   }
 
   return new Promise((resolve) => {
-    Papa.parse<Record<string, any>>(file, {
+    Papa.parse<Record<string, unknown>>(file, {
       header: true,
       skipEmptyLines: true,
       complete: async (result) => {
-        // ── Format validation ──
         const headers = result.meta.fields ?? [];
-        if (headers.length === 0) {
-          toast.error("CSV has no column headers. Check the file format.");
-          resolve({ inserted: 0, failed: 0 }); return;
+        const validation = validateCsvImport(headers, result.data ?? [], config);
+
+        if (validation.missingColumns.length > 0) {
+          toast.error(`Missing required CSV column(s): ${validation.missingColumns.join(", ")}.`);
+          resolve({ inserted: 0, failed: validation.totalRows, errors: validation.errors });
+          return;
         }
 
-        // If requiredColumns specified, validate at least 1 required column is present
-        if (requiredColumns && requiredColumns.length > 0) {
-          const normalised = headers.map(h => h.trim().toLowerCase());
-          const missing = requiredColumns.filter(
-            rc => !normalised.includes(rc.toLowerCase())
+        if (validation.validRows.length === 0) {
+          const preview = validation.errors
+            .slice(0, 2)
+            .map((e) => `Row ${e.rowNumber}: ${e.messages[0]}`)
+            .join(" | ");
+          toast.error(
+            preview
+              ? `No valid rows imported. ${preview}`
+              : "No valid data rows found in CSV file.",
           );
-          if (missing.length === requiredColumns.length) {
-            toast.error(
-              `Wrong CSV format. Expected columns like: ${requiredColumns.slice(0, 4).join(", ")}. Got: ${headers.slice(0, 4).join(", ")}.`
-            );
-            resolve({ inserted: 0, failed: 0 }); return;
-          }
+          resolve({ inserted: 0, failed: validation.errors.length, errors: validation.errors });
+          return;
         }
 
-        // ── Data transformation ──
-        const rows = (result.data || [])
-          .map((r) => {
-            const cleaned: Record<string, any> = {};
-            for (const [k, v] of Object.entries(r)) {
-              const key = k.trim();
-              if (!key) continue;
-              if (v === "" || v === null || v === undefined) continue;
-              cleaned[key] = v;
-            }
-            delete cleaned.id;
-            delete cleaned.created_at;
-            delete cleaned.updated_at;
-            return transform ? transform(cleaned) : cleaned;
-          })
-          .filter((r): r is Record<string, any> => !!r && Object.keys(r).length > 0);
+        const insertFn = customInsert ?? ((rows: T[]) => bulkInsert(table, rows));
+        const { inserted, failed } = await insertFn(validation.validRows);
+        const rejectedCount = validation.errors.length + failed;
 
-        if (rows.length === 0) {
-          toast.error("No valid rows found in CSV. Check the file has data rows and the correct format.");
-          resolve({ inserted: 0, failed: 0 }); return;
-        }
-
-        const { inserted, failed } = await bulkInsert(table, rows);
-        if (inserted > 0) {
-          toast.success(`Imported ${inserted} row(s)${failed ? ` · ${failed} failed` : ""} into ${table}.`);
+        if (inserted > 0 && rejectedCount === 0) {
+          toast.success(`Imported ${inserted} valid row(s) into ${table}.`);
+        } else if (inserted > 0) {
+          toast.warning(
+            `Imported ${inserted} row(s), rejected ${rejectedCount} invalid row(s). Review error details.`,
+          );
         } else {
-          toast.error(`Import failed — ${failed} row(s) could not be saved. Check your network connection.`);
+          toast.error(`Import failed — ${rejectedCount} row(s) rejected.`);
         }
-        resolve({ inserted, failed });
+
+        resolve({
+          inserted,
+          failed: rejectedCount,
+          errors: validation.errors,
+        });
       },
       error: (err) => {
-        toast.error(`CSV parse error: ${err.message}. Please check the file format.`);
-        resolve({ inserted: 0, failed: 1 });
+        const rowErr = { rowNumber: 1, messages: [`CSV parse error: ${err.message}`] };
+        toast.error(rowErr.messages[0]);
+        resolve({ inserted: 0, failed: 1, errors: [rowErr] });
       },
     });
   });
-}
-
-
-export function coerceRow(row: Record<string, any>, spec: Record<string, "string" | "number" | "boolean" | "date">) {
-  const out: Record<string, any> = {};
-  for (const [k, v] of Object.entries(row)) {
-    const t = spec[k];
-    if (t === "number") { const n = Number(v); out[k] = Number.isFinite(n) ? n : null; }
-    else if (t === "boolean") { out[k] = /^(true|1|yes)$/i.test(String(v)); }
-    else if (t === "date") { out[k] = v; }
-    else out[k] = v;
-  }
-  return out;
 }

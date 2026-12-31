@@ -9,34 +9,44 @@ export const Route = createFileRoute("/_authenticated")({
 });
 
 function AuthGate() {
-  const { user, loading, profileLoaded, isPending, isRejected } = useAuth();
+  const { user, loading, profileLoaded, isAuthorized } = useAuth();
   const navigate = useNavigate();
 
   useEffect(() => {
     if (loading) return;
-    if (!user) { navigate({ to: "/auth" }); return; }
-    // Only redirect after we've confirmed their status from RTDB
-    if (profileLoaded && (isPending || isRejected)) {
-      navigate({ to: "/pending" }); return;
+    if (!user) {
+      navigate({ to: "/auth", replace: true });
+      return;
     }
-  }, [loading, user, profileLoaded, isPending, isRejected, navigate]);
+    // Fail closed: pending, rejected, missing, invalid, or role-less accounts are blocked.
+    if (profileLoaded && !isAuthorized) {
+      navigate({ to: "/pending", replace: true });
+    }
+  }, [loading, user, profileLoaded, isAuthorized, navigate]);
 
   if (loading || !user) {
     return (
       <div className="min-h-screen grid place-items-center bg-background">
-        <div className="text-[10px] uppercase tracking-[0.22em] text-muted-foreground">Verifying session…</div>
+        <div className="text-[10px] uppercase tracking-[0.22em] text-muted-foreground">
+          Verifying session…
+        </div>
       </div>
     );
   }
 
-  // Show a brief loading state while RTDB profile loads (only the first render)
-  if (!profileLoaded) {
+  if (!profileLoaded || !isAuthorized) {
     return (
       <div className="min-h-screen grid place-items-center bg-background">
-        <div className="text-[10px] uppercase tracking-[0.22em] text-muted-foreground">Loading profile…</div>
+        <div className="text-[10px] uppercase tracking-[0.22em] text-muted-foreground">
+          Loading profile…
+        </div>
       </div>
     );
   }
 
-  return <AppShell><Outlet /></AppShell>;
+  return (
+    <AppShell>
+      <Outlet />
+    </AppShell>
+  );
 }

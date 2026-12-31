@@ -96,8 +96,11 @@ function RootComponent() {
     const unsub = auth.onAuthStateChanged((u) => {
       const nextUid = u?.uid ?? null;
       if (nextUid !== prevUid) {
+        // Clear cached query data unconditionally on sign-out or account switch
+        // to prevent cross-account data leakage in React Query cache.
+        queryClient.cancelQueries();
+        queryClient.clear();
         router.invalidate();
-        if (nextUid) queryClient.invalidateQueries();
         prevUid = nextUid;
       }
     });

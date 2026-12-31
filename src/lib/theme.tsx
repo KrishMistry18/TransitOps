@@ -15,7 +15,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const root = document.documentElement;
     root.classList.toggle("dark", theme === "dark");
-    try { localStorage.setItem("theme", theme); } catch {}
+    try {
+      localStorage.setItem("theme", theme);
+    } catch {
+      // Ignore storage access errors (private browsing / restricted contexts)
+    }
   }, [theme]);
 
   return (

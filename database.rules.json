@@ -1,17 +1,89 @@
 {
   "rules": {
-    ".read": "auth != null",
-    ".write": "auth != null",
-    "audit_logs": {
-      ".read": "auth != null",
-      ".write": "auth != null",
-      ".indexOn": ["created_at", "table_name", "actor_id"]
+    ".read": false,
+    ".write": false,
+
+    "user_profiles": {
+      ".read": "auth != null && auth.token.admin == true",
+      ".indexOn": ["status", "email", "driver_id"],
+      "$uid": {
+        ".read": "auth != null && (auth.uid == $uid || auth.token.admin == true)",
+        ".write": "auth != null && (auth.token.admin == true || (!data.exists() && newData.exists() && auth.uid == $uid && newData.child('uid').val() == auth.uid && newData.child('status').val() == 'pending' && newData.child('roles/0').val() == 'viewer' && !newData.child('roles/1').exists() && !newData.child('driver_id').exists() && (!newData.child('requested_role').exists() || newData.child('requested_role').val() == 'driver' || newData.child('requested_role').val() == 'fleet_manager' || newData.child('requested_role').val() == 'financial_analyst' || newData.child('requested_role').val() == 'viewer')))",
+        ".validate": "newData.hasChildren(['uid', 'status', 'roles']) && newData.child('uid').val() == $uid && (newData.child('status').val() == 'pending' || newData.child('status').val() == 'approved' || newData.child('status').val() == 'rejected')",
+        "display_name": {
+          ".write": "auth != null && data.parent().exists() && (auth.uid == $uid || auth.token.admin == true)",
+          ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 120"
+        },
+        "updated_at": {
+          ".write": "auth != null && data.parent().exists() && (auth.uid == $uid || auth.token.admin == true)",
+          ".validate": "newData.isString() && newData.val().length <= 40"
+        },
+        "roles": {
+          "$idx": {
+            ".validate": "newData.isString() && (newData.val() == 'admin' || newData.val() == 'fleet_manager' || newData.val() == 'financial_analyst' || newData.val() == 'driver' || newData.val() == 'viewer')"
+          }
+        },
+        "driver_id": {
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length >= 1 && newData.val().length <= 80)"
+        }
+      }
     },
-    "vehicles":         { ".indexOn": ["status", "region", "type"] },
-    "drivers":          { ".indexOn": ["status", "license_category"] },
-    "trips":            { ".indexOn": ["status", "vehicle_id", "driver_id"] },
-    "fuel_logs":        { ".indexOn": ["vehicle_id", "date", "anomaly_flag"] },
-    "maintenance_logs": { ".indexOn": ["vehicle_id", "status"] },
-    "user_profiles":    { ".indexOn": ["status", "email"] }
+
+    "vehicles": {
+      ".read": "auth != null && (auth.token.admin == true || (root.child('user_profiles').child(auth.uid).child('status').val() == 'approved' && (root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'fleet_manager' || root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'financial_analyst' || root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'viewer')))",
+      ".indexOn": ["status", "region", "type", "registration_number"],
+      "$vehicleId": {
+        ".write": "auth != null && (auth.token.admin == true || (root.child('user_profiles').child(auth.uid).child('status').val() == 'approved' && root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'fleet_manager'))",
+        ".validate": "!newData.exists() || (newData.hasChildren(['registration_number', 'name', 'type', 'region', 'status']) && newData.child('registration_number').isString() && newData.child('registration_number').val().length >= 2 && newData.child('name').isString() && newData.child('name').val().length >= 1 && (newData.child('type').val() == 'Heavy Truck' || newData.child('type').val() == 'Medium Truck' || newData.child('type').val() == 'Light Truck') && (newData.child('region').val() == 'West' || newData.child('region').val() == 'North' || newData.child('region').val() == 'South' || newData.child('region').val() == 'East') && (newData.child('status').val() == 'AVAILABLE' || newData.child('status').val() == 'ON_TRIP' || newData.child('status').val() == 'IN_SHOP' || newData.child('status').val() == 'RETIRED') && (!newData.child('max_load_capacity').exists() || (newData.child('max_load_capacity').isNumber() && newData.child('max_load_capacity').val() > 0)) && (!newData.child('odometer').exists() || (newData.child('odometer').isNumber() && newData.child('odometer').val() >= 0)) && (!newData.child('acquisition_cost').exists() || (newData.child('acquisition_cost').isNumber() && newData.child('acquisition_cost').val() >= 0)))"
+      }
+    },
+
+    "drivers": {
+      ".read": "auth != null && (auth.token.admin == true || (root.child('user_profiles').child(auth.uid).child('status').val() == 'approved' && root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'fleet_manager'))",
+      ".indexOn": ["status", "license_category", "license_number", "user_id"],
+      "$driverId": {
+        ".read": "auth != null && (auth.token.admin == true || (root.child('user_profiles').child(auth.uid).child('status').val() == 'approved' && (root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'fleet_manager' || (root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'driver' && root.child('user_profiles').child(auth.uid).child('driver_id').val() == $driverId))))",
+        ".write": "auth != null && (auth.token.admin == true || (root.child('user_profiles').child(auth.uid).child('status').val() == 'approved' && root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'fleet_manager'))",
+        ".validate": "!newData.exists() || (newData.hasChildren(['name', 'license_number', 'license_category', 'license_expiry_date', 'status']) && newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('license_number').isString() && newData.child('license_number').val().length >= 4 && (newData.child('license_category').val() == 'HGV' || newData.child('license_category').val() == 'MGV' || newData.child('license_category').val() == 'LGV') && newData.child('license_expiry_date').isString() && newData.child('license_expiry_date').val().matches(/^\\d{4}-\\d{2}-\\d{2}$/) && (newData.child('status').val() == 'AVAILABLE' || newData.child('status').val() == 'ON_TRIP' || newData.child('status').val() == 'OFF_DUTY' || newData.child('status').val() == 'SUSPENDED') && (!newData.child('safety_score').exists() || (newData.child('safety_score').isNumber() && newData.child('safety_score').val() >= 0 && newData.child('safety_score').val() <= 100)))"
+      }
+    },
+
+    "trips": {
+      ".read": "auth != null && (auth.token.admin == true || (root.child('user_profiles').child(auth.uid).child('status').val() == 'approved' && (root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'fleet_manager' || root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'financial_analyst' || root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'viewer' || (root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'driver' && root.child('user_profiles').child(auth.uid).child('driver_id').isString() && query.orderByChild == 'driver_id' && query.equalTo == root.child('user_profiles').child(auth.uid).child('driver_id').val()))))",
+      ".indexOn": ["status", "vehicle_id", "driver_id"],
+      "$tripId": {
+        ".read": "auth != null && (auth.token.admin == true || (root.child('user_profiles').child(auth.uid).child('status').val() == 'approved' && (root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'fleet_manager' || root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'financial_analyst' || root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'viewer' || (root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'driver' && root.child('user_profiles').child(auth.uid).child('driver_id').isString() && data.child('driver_id').val() == root.child('user_profiles').child(auth.uid).child('driver_id').val()))))",
+        ".write": "auth != null && (auth.token.admin == true || (root.child('user_profiles').child(auth.uid).child('status').val() == 'approved' && root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'fleet_manager'))",
+        ".validate": "!newData.exists() || (newData.hasChildren(['source', 'destination', 'status']) && newData.child('source').isString() && newData.child('source').val().length >= 1 && newData.child('destination').isString() && newData.child('destination').val().length >= 1 && (newData.child('status').val() == 'DRAFT' || newData.child('status').val() == 'DISPATCHED' || newData.child('status').val() == 'COMPLETED' || newData.child('status').val() == 'CANCELLED') && (!newData.child('cargo_weight').exists() || (newData.child('cargo_weight').isNumber() && newData.child('cargo_weight').val() >= 0)) && (!newData.child('planned_distance').exists() || (newData.child('planned_distance').isNumber() && newData.child('planned_distance').val() > 0)) && (!newData.child('actual_distance').exists() || (newData.child('actual_distance').isNumber() && newData.child('actual_distance').val() > 0)) && (!newData.child('fuel_consumed').exists() || (newData.child('fuel_consumed').isNumber() && newData.child('fuel_consumed').val() > 0)) && (!newData.child('revenue').exists() || (newData.child('revenue').isNumber() && newData.child('revenue').val() >= 0)))"
+      }
+    },
+
+    "fuel_logs": {
+      ".read": "auth != null && (auth.token.admin == true || (root.child('user_profiles').child(auth.uid).child('status').val() == 'approved' && (root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'fleet_manager' || root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'financial_analyst' || root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'viewer' || (root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'driver' && root.child('user_profiles').child(auth.uid).child('driver_id').isString() && query.orderByChild == 'driver_id' && query.equalTo == root.child('user_profiles').child(auth.uid).child('driver_id').val()))))",
+      ".indexOn": ["vehicle_id", "driver_id", "date", "anomaly_flag"],
+      "$logId": {
+        ".read": "auth != null && (auth.token.admin == true || (root.child('user_profiles').child(auth.uid).child('status').val() == 'approved' && (root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'fleet_manager' || root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'financial_analyst' || root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'viewer' || (root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'driver' && root.child('user_profiles').child(auth.uid).child('driver_id').isString() && data.child('driver_id').val() == root.child('user_profiles').child(auth.uid).child('driver_id').val()))))",
+        ".write": "auth != null && (auth.token.admin == true || (root.child('user_profiles').child(auth.uid).child('status').val() == 'approved' && root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'fleet_manager'))",
+        ".validate": "!newData.exists() || (newData.hasChildren(['vehicle_id', 'date', 'liters', 'cost']) && newData.child('vehicle_id').isString() && newData.child('date').isString() && newData.child('date').val().matches(/^\\d{4}-\\d{2}-\\d{2}$/) && newData.child('liters').isNumber() && newData.child('liters').val() > 0 && newData.child('cost').isNumber() && newData.child('cost').val() >= 0 && (!newData.child('distance_km').exists() || (newData.child('distance_km').isNumber() && newData.child('distance_km').val() >= 0)))"
+      }
+    },
+
+    "maintenance_logs": {
+      ".read": "auth != null && (auth.token.admin == true || (root.child('user_profiles').child(auth.uid).child('status').val() == 'approved' && (root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'fleet_manager' || root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'financial_analyst' || root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'viewer')))",
+      ".indexOn": ["vehicle_id", "status", "start_date"],
+      "$logId": {
+        ".write": "auth != null && (auth.token.admin == true || (root.child('user_profiles').child(auth.uid).child('status').val() == 'approved' && root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'fleet_manager'))",
+        ".validate": "!newData.exists() || (newData.hasChildren(['vehicle_id', 'description', 'start_date', 'status']) && newData.child('vehicle_id').isString() && newData.child('description').isString() && newData.child('description').val().length >= 1 && newData.child('start_date').isString() && newData.child('start_date').val().matches(/^\\d{4}-\\d{2}-\\d{2}$/) && (newData.child('status').val() == 'ACTIVE' || newData.child('status').val() == 'CLOSED') && (!newData.child('cost').exists() || (newData.child('cost').isNumber() && newData.child('cost').val() >= 0)))"
+      }
+    },
+
+    "audit_logs": {
+      ".read": "auth != null && auth.token.admin == true",
+      ".indexOn": ["created_at", "table_name", "actor_id"],
+      "$auditId": {
+        ".write": "auth != null && !data.exists() && newData.exists() && (auth.token.admin == true || (root.child('user_profiles').child(auth.uid).child('status').val() == 'approved' && root.child('user_profiles').child(auth.uid).child('roles/0').val() == 'fleet_manager'))",
+        ".validate": "newData.hasChildren(['table_name', 'action', 'record_id', 'actor_id', 'created_at', 'created_ts']) && newData.child('actor_id').val() == auth.uid && newData.child('created_ts').val() == now && (newData.child('action').val() == 'INSERT' || newData.child('action').val() == 'UPDATE' || newData.child('action').val() == 'DELETE' || newData.child('action').val() == 'APPROVE' || newData.child('action').val() == 'REJECT' || newData.child('action').val() == 'ROLE_CHANGE' || newData.child('action').val() == 'LINK_DRIVER') && newData.child('table_name').isString() && newData.child('record_id').isString() && newData.child('created_at').isString()"
+      }
+    }
   }
 }

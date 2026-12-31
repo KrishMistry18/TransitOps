@@ -35,3 +35,18 @@ dist-ssr
 .env
 .env.local
 .env.*.local
+
+# Firebase local artifacts & service accounts (never commit)
+.firebase/
+firebase-debug.log
+database-debug.log
+auth-debug.log
+ui-debug.log
+serviceAccountKey*.json
+*-firebase-adminsdk-*.json
+
+# Vercel & test artifacts
+.vercel/
+test-results/
+playwright-report/
+coverage/
