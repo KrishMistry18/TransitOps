@@ -94,7 +94,7 @@ All **non-production automated checks passed**:
 - **Follow-up hardening completed:**
   - Updated [`.env.example`](.env.example) to reference `transitops-9d250` with placeholder values for private/app-specific fields (zero real keys printed or committed).
   - Updated [`scripts/set-admin-claim.mjs`](scripts/set-admin-claim.mjs) to use modern modular Firebase Admin SDK imports (`firebase-admin/app`, `firebase-admin/auth`), explicit `project_id` verification (`--project`), and `--dry-run` support.
-  - Upgraded [`seed-data.mjs`](seed-data.mjs) to be strictly **non-destructive**: validates all 28 linked synthetic records and foreign-key/capacity/license/conflict relationships with Zod, verifies explicit target project `transitops-9d250`, requires `--confirm-production` for non-emulator writes, requires the verified `admin: true` custom claim, refuses to overwrite any non-empty operational collection, and writes records + actor-bound `audit_logs` atomically via multi-path `update()`.
+  - Upgraded [`seed-data.mjs`](seed-data.mjs) to be strictly **non-destructive**: validates all 28 linked synthetic records and foreign-key/capacity/license/conflict relationships with Zod, verifies explicit target project `transitops-9d250`, requires `--confirm-production` for non-emulator writes, requires the verified `admin: true` custom claim, refuses to overwrite any non-empty operational collection, and writes records + actor-bound `audit_logs` atomically via multi-path `update()`. Supports local operator-only `--admin-uid <uid>` authentication using modular Firebase Admin SDK `createCustomToken()` + client `signInWithCustomToken()` for Google Sign-In-only admin accounts (verifies service account `project_id === "transitops-9d250"` and never prints or persists tokens).
   - Fixed the **pending approval = 1** admin dashboard root cause: if an admin signed up before receiving the `{ admin: true }` custom claim, their own `user_profiles/{uid}` record retained `status: "pending"` / `roles: ["viewer"]`. `AdminOverview` now counts only *other* pending non-admin accounts and displays an actionable notice if the admin's own profile record needs syncing, and `Users` provides a **Mark my profile approved** action strictly scoped to `currentUser.uid` (never touching unrelated accounts).
 
 ### Legacy Compatibility Notes (If Migrating Existing Data)
@@ -117,7 +117,7 @@ All **non-production automated checks passed**:
 | Unit: CSV validation & formula injection | `npm run test` (`tests/csv.test.ts`) | Pass — 5 / 5 tests |
 | Unit: Demo isolation & credential hygiene | `npm run test` (`tests/demo-isolation.test.ts`) | Pass — 3 / 3 tests |
 | Firebase RTDB Emulator security rules | `npm run test:rules` (`tests/security.rules.test.ts`) | Pass — 8 / 8 tests |
-| Non-destructive seeder on Auth + RTDB Emulators | `firebase emulators:exec --only auth,database` | Pass — 8 / 8 checks (28 linked records + 28 `audit_logs`; second run refused to overwrite; wrong project/no claim/no flag refused) |
+| Non-destructive seeder on Auth + RTDB Emulators | `firebase emulators:exec --only auth,database` | Pass — 8 / 8 checks (email/password) + 12 / 12 checks (`--admin-uid` custom token, 0 token leaks, 28 linked records + 28 `audit_logs`, second run refused to overwrite, service-account project mismatch refused) |
 | Production build (Nitro Vercel preset) | `npm run build` | Pass — `.vercel/output` generated |
 | Playwright UI (Chrome, 1440×900 & 390×844) | `verify-ui.mjs` | Pass — 32 / 32 checks, 0 console errors, 0 page errors, 0 horizontal overflow |
 

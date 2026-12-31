@@ -204,7 +204,13 @@ $env:TRANSITOPS_ADMIN_PASSWORD="<temp-emulator-password>"
 node seed-data.mjs
 
 # 3) Initialize EMPTY production project transitops-9d250 (refuses if non-empty!)
+#    Option A — Google Sign-In-only admin (recommended; mints short-lived custom token in memory):
 Remove-Item Env:FIREBASE_AUTH_EMULATOR_HOST, Env:FIREBASE_DATABASE_EMULATOR_HOST -ErrorAction SilentlyContinue
+$env:GOOGLE_APPLICATION_CREDENTIALS="C:\secure\path\service-account.json"
+node seed-data.mjs --admin-uid <your-admin-uid> --dry-run --confirm-production
+node seed-data.mjs --admin-uid <your-admin-uid> --confirm-production
+
+#    Option B — Password-based admin account:
 $env:TRANSITOPS_ADMIN_EMAIL="<your-admin-email>"
 $env:TRANSITOPS_ADMIN_PASSWORD="<your-admin-password>"
 node seed-data.mjs --dry-run --confirm-production

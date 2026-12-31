@@ -3,39 +3,52 @@
  * ─────────────────────────────────────────────────────────────────
  * Non-destructive, schema-validated synthetic data initializer for TransitOps.
  *
+ * Authentication modes (operator-only, NEVER embeds credentials):
+ *   1. Custom token via Firebase Admin SDK (`--admin-uid <uid>`) — recommended
+ *      for Google Sign-In-only administrator accounts. Requires
+ *      GOOGLE_APPLICATION_CREDENTIALS in production pointing to a local
+ *      service account JSON stored OUTSIDE the repository.
+ *      The short-lived custom token lives strictly in memory and is never
+ *      printed, logged, or persisted.
+ *   2. Email/password (`TRANSITOPS_ADMIN_EMAIL` + `TRANSITOPS_ADMIN_PASSWORD`)
+ *      — for password-based accounts or local emulator testing.
+ *
  * Safety guarantees:
  *   - NEVER deletes, clears, or overwrites existing operational records.
  *   - Refuses to seed if ANY target collection already contains data.
  *   - Validates every record, enum, numeric bound, date, uniqueness rule,
  *     foreign-key link, capacity limit, license eligibility, and active
  *     assignment conflict BEFORE writing a single record.
- *   - Verifies explicit target project `transitops-9d250` when targeting
- *     production (requires `--confirm-production`).
+ *   - Verifies explicit target project `transitops-9d250` (and service account
+ *     `project_id` when using `--admin-uid`) for production writes.
+ *   - Confirms the existing Auth user already holds `admin: true` custom claim.
  *   - Writes records AND actor-bound `audit_logs` atomically via multi-path
- *     RTDB update, compatible with the deployed strict `database.rules.json`.
- *   - NEVER embeds credentials or prints secret values.
+ *     RTDB update, compatible with deployed strict `database.rules.json`.
  *
- * Modes:
- *   --dry-run              Validate target & records without writing anything.
- *   --confirm-production   Required to initialize production (`transitops-9d250`).
+ * Flags:
+ *   --admin-uid <uid>      Authenticate via short-lived Admin SDK custom token
+ *   --dry-run              Validate target & records without writing anything
+ *   --confirm-production   Required to initialize production (`transitops-9d250`)
  *
- * Usage (Local Emulator test — recommended first):
+ * Usage (Production — Google Sign-In-only admin, transitops-9d250 ONLY):
+ *   $env:GOOGLE_APPLICATION_CREDENTIALS="C:\secure\path\service-account.json"
+ *   node seed-data.mjs --admin-uid <your-admin-uid> --dry-run --confirm-production
+ *   node seed-data.mjs --admin-uid <your-admin-uid> --confirm-production
+ *
+ * Usage (Local Emulator test):
  *   $env:FIREBASE_AUTH_EMULATOR_HOST="127.0.0.1:9099"
  *   $env:FIREBASE_DATABASE_EMULATOR_HOST="127.0.0.1:9000"
- *   $env:TRANSITOPS_ADMIN_EMAIL="admin@local.test"
- *   $env:TRANSITOPS_ADMIN_PASSWORD="<temp-emulator-password>"
- *   node seed-data.mjs
- *
- * Usage (Production initialization — transitops-9d250 ONLY):
- *   $env:TRANSITOPS_ADMIN_EMAIL="<your-admin-email>"
- *   $env:TRANSITOPS_ADMIN_PASSWORD="<your-admin-password>"
- *   node seed-data.mjs --dry-run --confirm-production
- *   node seed-data.mjs --confirm-production
+ *   node seed-data.mjs --admin-uid <emulator-admin-uid>
  * ─────────────────────────────────────────────────────────────────
  */
 
 import { initializeApp, getApps, getApp } from "firebase/app";
-import { getAuth, signInWithEmailAndPassword, connectAuthEmulator } from "firebase/auth";
+import {
+  getAuth,
+  signInWithCustomToken,
+  signInWithEmailAndPassword,
+  connectAuthEmulator,
+} from "firebase/auth";
 import {
   getDatabase,
   ref,
@@ -59,6 +72,13 @@ const OPERATIONAL_TABLES = [
   "maintenance_logs",
 ];
 
+function getArgValue(flag) {
+  const idx = process.argv.indexOf(flag);
+  if (idx < 0) return null;
+  const val = process.argv[idx + 1];
+  return val && !val.startsWith("--") ? val.trim() : null;
+}
+
 // ── Load .env safely (without overriding explicit shell env vars) ──
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const envPath = resolve(__dirname, ".env");
@@ -79,6 +99,14 @@ try {
 
 const confirmProd = process.argv.includes("--confirm-production");
 const dryRun = process.argv.includes("--dry-run");
+const adminUidFlagPresent = process.argv.includes("--admin-uid");
+const adminUid = getArgValue("--admin-uid");
+
+if (adminUidFlagPresent && !adminUid) {
+  console.error("Missing UID value after --admin-uid.");
+  process.exit(1);
+}
+
 const usingEmulator = Boolean(
   process.env.FIREBASE_AUTH_EMULATOR_HOST || process.env.FIREBASE_DATABASE_EMULATOR_HOST,
 );
@@ -347,11 +375,66 @@ function validateDataset(ds, refDate = new Date()) {
   return errors;
 }
 
+/**
+ * Mints a short-lived custom token strictly in memory for an EXISTING verified
+ * administrator UID via modular Firebase Admin SDK. Never logs or persists the token.
+ */
+async function mintAdminCustomToken(targetUid) {
+  const {
+    initializeApp: initAdminApp,
+    getApps: getAdminApps,
+    getApp: getAdminApp,
+    cert,
+  } = await import("firebase-admin/app");
+  const { getAuth: getAdminAuth } = await import("firebase-admin/auth");
+
+  let adminApp;
+  if (usingEmulator && process.env.FIREBASE_AUTH_EMULATOR_HOST) {
+    adminApp = getAdminApps().length
+      ? getAdminApp()
+      : initAdminApp({ projectId }, "seed-admin");
+  } else {
+    const credPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
+    if (!credPath) {
+      throw new Error(
+        "Missing GOOGLE_APPLICATION_CREDENTIALS pointing to a local Firebase service account JSON file (outside this repo).",
+      );
+    }
+    const sa = JSON.parse(readFileSync(resolve(credPath), "utf8"));
+    if (sa.project_id !== EXPECTED_PRODUCTION_PROJECT_ID) {
+      throw new Error(
+        `Service account project_id "${sa.project_id ?? "unknown"}" does not match expected project "${EXPECTED_PRODUCTION_PROJECT_ID}".`,
+      );
+    }
+    if (!sa.private_key || !sa.client_email) {
+      throw new Error("Service account JSON is missing required credential fields.");
+    }
+    adminApp = getAdminApps().length
+      ? getAdminApp()
+      : initAdminApp({ credential: cert(sa), projectId: sa.project_id }, "seed-admin");
+  }
+
+  const adminAuth = getAdminAuth(adminApp);
+  const existingUser = await adminAuth.getUser(targetUid);
+  if (existingUser.disabled) {
+    throw new Error(`Refusing to seed: Auth user uid=${targetUid} is disabled.`);
+  }
+  if (existingUser.customClaims?.admin !== true) {
+    throw new Error(
+      `Refusing to seed: Auth user uid=${targetUid} does not already have custom claim admin: true.`,
+    );
+  }
+
+  // Create short-lived custom token in memory only (never logged or saved to disk).
+  return adminAuth.createCustomToken(targetUid);
+}
+
 async function main() {
   console.log("TransitOps — Non-Destructive Synthetic Data Initializer");
   console.log("─────────────────────────────────────────────────────────");
   console.log(`Mode:    ${dryRun ? "DRY RUN (no writes)" : "WRITE"}`);
   console.log(`Target:  ${usingEmulator ? "Local Firebase Emulator" : `PRODUCTION (${projectId})`}`);
+  console.log(`Auth:    ${adminUid ? "Local Admin SDK custom token (--admin-uid)" : "Email/password env"}`);
 
   const dataset = buildSyntheticDataset();
   const validationErrors = validateDataset(dataset);
@@ -364,18 +447,12 @@ async function main() {
     `Validated dataset: ${dataset.vehicles.length} vehicles, ${dataset.drivers.length} drivers, ${dataset.trips.length} trips, ${dataset.fuel_logs.length} fuel_logs, ${dataset.maintenance_logs.length} maintenance_logs (0 errors).`,
   );
 
-  if (dryRun && !process.env.TRANSITOPS_ADMIN_EMAIL) {
+  const hasEmailCreds = Boolean(
+    process.env.TRANSITOPS_ADMIN_EMAIL?.trim() && process.env.TRANSITOPS_ADMIN_PASSWORD,
+  );
+  if (dryRun && !adminUid && !hasEmailCreds) {
     console.log("Dry run complete (no auth credentials supplied; skipped remote emptiness check).");
     process.exit(0);
-  }
-
-  const adminEmail = process.env.TRANSITOPS_ADMIN_EMAIL?.trim();
-  const adminPassword = process.env.TRANSITOPS_ADMIN_PASSWORD;
-  if (!adminEmail || !adminPassword) {
-    console.error(
-      "Missing TRANSITOPS_ADMIN_EMAIL / TRANSITOPS_ADMIN_PASSWORD environment variables.",
-    );
-    process.exit(1);
   }
 
   const firebaseConfig = {
@@ -402,7 +479,23 @@ async function main() {
     connectDatabaseEmulator(rtdb, host, Number(portStr));
   }
 
-  const cred = await signInWithEmailAndPassword(auth, adminEmail, adminPassword);
+  let cred;
+  if (adminUid) {
+    let customToken = await mintAdminCustomToken(adminUid);
+    cred = await signInWithCustomToken(auth, customToken);
+    customToken = null;
+  } else {
+    const adminEmail = process.env.TRANSITOPS_ADMIN_EMAIL?.trim();
+    const adminPassword = process.env.TRANSITOPS_ADMIN_PASSWORD;
+    if (!adminEmail || !adminPassword) {
+      console.error(
+        "Provide either --admin-uid <uid> (with GOOGLE_APPLICATION_CREDENTIALS) or TRANSITOPS_ADMIN_EMAIL/TRANSITOPS_ADMIN_PASSWORD.",
+      );
+      process.exit(1);
+    }
+    cred = await signInWithEmailAndPassword(auth, adminEmail, adminPassword);
+  }
+
   const tokenRes = await cred.user.getIdTokenResult(true);
   if (tokenRes.claims.admin !== true) {
     console.error(
