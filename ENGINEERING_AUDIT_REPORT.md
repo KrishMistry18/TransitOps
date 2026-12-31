@@ -119,6 +119,9 @@ All **non-production automated checks passed**:
 | Firebase RTDB Emulator security rules | `npm run test:rules` (`tests/security.rules.test.ts`) | Pass — 8 / 8 tests |
 | Non-destructive seeder on Auth + RTDB Emulators | `firebase emulators:exec --only auth,database` | Pass — 8 / 8 checks (email/password) + 12 / 12 checks (`--admin-uid` custom token, 0 token leaks, 28 linked records + 28 `audit_logs`, second run refused to overwrite, service-account project mismatch refused) |
 | Production build (Nitro Vercel preset) | `npm run build` | Pass — `.vercel/output` generated |
+| `npm ci` lockfile reproducibility | `npm ci --dry-run` (repo root) & clean `npm ci` (isolated dir) | Pass (updated after CVE-2026-102989 remediation) |
+| `npm audit --omit=dev --package-lock-only` | Dependency advisory scan | 0 critical, 0 moderate, 5 high (breaking majors only: `firebase@13` / `@grpc/grpc-js` and `zod@4`) |
+| `npm audit --package-lock-only` | Full dependency advisory scan | 0 critical, 0 moderate, 6 high (adds `@firebase/rules-unit-testing` devDep via `firebase@12`) |
 | Playwright UI (Chrome, 1440×900 & 390×844) | `verify-ui.mjs` | Pass — 32 / 32 checks, 0 console errors, 0 page errors, 0 horizontal overflow |
 
 ### Security Rule Test Coverage Verified in Emulator
@@ -137,7 +140,13 @@ All **non-production automated checks passed**:
 
 1. **Firebase Spark Audit Logging Tradeoff:** Without Cloud Functions triggers (Blaze plan), audit entries cannot be made strictly server-authoritative. RTDB rules guarantee append-only immutability, actor UID binding, and server timestamp matching for any written audit entry, and the UI writes mutations + audit entries atomically via multi-path updates. However, a malicious client holding write permission could send a direct REST write to an operational node without writing an audit entry.
 2. **Pre-existing Git History:** Previously exposed admin credentials were removed from `HEAD`, but still exist in earlier commit history (introduced in `adf3d23afa76e33854215866643a10afc5dd7f23`). Per instructions, git history was **not** rewritten. Rotate those credentials immediately.
-3. **NPM Audit Advisories:** `npm install` reported 33 upstream transitive advisories (11 moderate, 13 high, 9 critical). Forced upgrades (`npm audit fix --force`) were intentionally avoided to preserve Vite 8 / TanStack Start / Nitro compatibility; review individually with `npm audit`.
+3. **NPM Audit Advisories (CVE-2026-102989 / GHSA-qx66-fv34-fjm8 Remediated):**
+   - **Root cause of Vercel failure:** `package-lock.json` previously pinned `@tanstack/react-start@1.168.32` and `@tanstack/start-server-core@1.169.17`.
+   - **Fix applied (no `--force`, no `DANGEROUSLY_DEPLOY_VULNERABLE_TANSTACK_START_XSS`):** Upgraded `@tanstack/react-start` to `^1.170.3` (resolved `1.170.3`), `@tanstack/start-server-core` to `1.170.1`, `@tanstack/react-router` to `^1.172.1` (`1.172.1`), `@tanstack/router-plugin` to `^1.170.3` (`1.170.3`), and `@tanstack/react-query` to `^5.109.0` (`5.109.0`). Also resolved non-breaking transitive advisories (`seroval@1.9.12`, `vite@8.4.6`, `dompurify@3.5.2`, `papaparse@5.7.2`, `websocket-driver`, `js-yaml`, `nanoid`, `browserslist`, `source-map-js`, `postcss`, `protobufjs`, `semver`, `baseline-browser-mapping`) and added missing optional `@emnapi/wasi-threads@1.2.3` lockfile entry required for `npm ci`.
+   - **Reduced from 33 vulnerabilities (9 critical, 13 high, 11 moderate) to 5 high production advisories (0 critical, 0 moderate) / 6 high total:**
+     - `firebase@12.19.0` → `@firebase/firestore` / `@firebase/firestore-compat` → `@grpc/grpc-js <=1.13.6` (unused in RTDB-only runtime code; fix requires breaking `firebase@13.5.1`).
+     - `zod@^3.24.2` (`3.25.76`) → `GHSA-mrhx-c7xc-m3w5` (fix requires breaking `zod@4.6.7`; nested `@tanstack/router-plugin/node_modules/zod` is already `4.6.7`).
+   - Note: `@firebase/rules-unit-testing` (dev-only) accounts for the 6th high advisory in full `npm audit` via its `firebase@12` peer dependency.
 4. **No Live Telematics / GPS / AI:** TransitOps performs manual/CSV record tracking and deterministic statistical threshold checks. It does **not** implement live GPS tracking, IoT telematics, predictive maintenance, or AI/ML.
 5. **Prettier CRLF Formatting:** Existing files use Windows CRLF endings; `eslint.config.js` disables `prettier/prettier` inside ESLint so lint checks focus on correctness and React Hooks rules rather than line-ending noise.
 6. **Production Authenticated E2E:** Playwright verified `/auth`, all 10 unauthenticated redirects, and every `/demo` workflow/role/viewport. Live authenticated tests against production Firebase were intentionally skipped to avoid using real admin credentials in test scripts.
