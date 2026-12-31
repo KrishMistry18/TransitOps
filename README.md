@@ -173,7 +173,7 @@ npm run test:rules    # Firebase RTDB Emulator security-rules suite
 npm run build         # Production build (.vercel/output)
 ```
 
-### 3. Provisioning an Admin (Firebase Spark Tier — No Cloud Functions Required)
+### 3. Provisioning an Admin (Firebase Spark Tier — `transitops-9d250`)
 
 1. Create a user via Firebase Console or with environment variables using `setup-admin.mjs`:
    ```powershell
@@ -181,22 +181,34 @@ npm run build         # Production build (.vercel/output)
    $env:TRANSITOPS_ADMIN_PASSWORD="<strong-unique-12+-char-password>"
    node setup-admin.mjs
    ```
-2. Grant the trusted custom claim using a local service account JSON stored **outside** the repository:
+2. Grant the trusted custom claim using a local service account JSON stored **outside** the repository (`scripts/set-admin-claim.mjs` uses modern modular `firebase-admin/app` and `firebase-admin/auth` imports):
    ```powershell
    $env:GOOGLE_APPLICATION_CREDENTIALS="C:\secure\path\service-account.json"
-   npm install --no-save firebase-admin
-   node scripts/set-admin-claim.mjs --uid <firebase-uid>
+   node scripts/set-admin-claim.mjs --uid <firebase-uid> --project transitops-9d250
    ```
-3. Sign out and back in (or refresh the ID token), then re-run `node setup-admin.mjs` to write the RTDB profile.
+3. Sign out and back in (or refresh the ID token), then re-run `node setup-admin.mjs` (or click **Mark my profile approved** in **Users**) so your own `user_profiles/{uid}` record reflects `status: "approved"` and `roles: ["admin"]`.
 
-### 4. Local Emulator Seeding (Optional)
+### 4. Non-Destructive Validated Initialization (Emulator First, Then `transitops-9d250`)
+
+`seed-data.mjs` validates all synthetic records and relationships with Zod, verifies the explicit target project (`transitops-9d250` for production), refuses to overwrite any non-empty operational collection, and writes records + actor-bound `audit_logs` atomically:
 
 ```powershell
+# 1) Validate dataset without writing anything
+node seed-data.mjs --dry-run
+
+# 2) Test against local Firebase Auth + RTDB Emulators
 $env:FIREBASE_AUTH_EMULATOR_HOST="127.0.0.1:9099"
 $env:FIREBASE_DATABASE_EMULATOR_HOST="127.0.0.1:9000"
 $env:TRANSITOPS_ADMIN_EMAIL="admin@local.test"
 $env:TRANSITOPS_ADMIN_PASSWORD="<temp-emulator-password>"
 node seed-data.mjs
+
+# 3) Initialize EMPTY production project transitops-9d250 (refuses if non-empty!)
+Remove-Item Env:FIREBASE_AUTH_EMULATOR_HOST, Env:FIREBASE_DATABASE_EMULATOR_HOST -ErrorAction SilentlyContinue
+$env:TRANSITOPS_ADMIN_EMAIL="<your-admin-email>"
+$env:TRANSITOPS_ADMIN_PASSWORD="<your-admin-password>"
+node seed-data.mjs --dry-run --confirm-production
+node seed-data.mjs --confirm-production
 ```
 
 ### 5. Deployment (Vercel Free Tier)

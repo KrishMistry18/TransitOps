@@ -130,9 +130,23 @@ function AdminOverview() {
     enabled: Boolean(user),
     queryFn: async () => {
       const snap = await get(ref(rtdb, "user_profiles"));
-      const val = snap.val() as Record<string, { status?: string }> | null;
-      if (!val) return 0;
-      return Object.values(val).filter((u) => u.status === "pending").length;
+      const val = snap.val() as Record<string, { status?: string; roles?: unknown }> | null;
+      if (!val) return { otherPending: 0, ownProfileNeedsSync: false };
+      let otherPending = 0;
+      let ownProfileNeedsSync = false;
+      for (const [uid, u] of Object.entries(val)) {
+        const rolesArr = Array.isArray(u.roles) ? u.roles : [];
+        if (uid === user?.uid) {
+          if (u.status !== "approved" || !rolesArr.includes("admin")) {
+            ownProfileNeedsSync = true;
+          }
+          continue;
+        }
+        if (u.status === "pending" && !rolesArr.includes("admin")) {
+          otherPending++;
+        }
+      }
+      return { otherPending, ownProfileNeedsSync };
     },
   });
 
@@ -144,7 +158,8 @@ function AdminOverview() {
 
   const summary = computeFinancialSummary(V, T, F, M);
   const days = buildDailySeries(T, F, M, 7);
-  const pendingUsers = pendingUsersQuery.data ?? 0;
+  const pendingUsers = pendingUsersQuery.data?.otherPending ?? 0;
+  const ownProfileNeedsSync = pendingUsersQuery.data?.ownProfileNeedsSync ?? false;
   const anomalies = F.filter((f) => f.anomaly_flag).slice(0, 3);
   const active = T.filter((t) => t.status === "DISPATCHED");
 
@@ -186,11 +201,30 @@ function AdminOverview() {
         </div>
       </div>
 
+      {ownProfileNeedsSync && (
+        <Panel className="p-4 flex flex-wrap items-center justify-between gap-3 border-warning/40 bg-warning/10">
+          <div className="flex items-start gap-2.5 text-xs">
+            <Info className="h-4 w-4 text-accent shrink-0 mt-0.5" />
+            <span>
+              Your own admin profile record in RTDB is still marked <strong>pending</strong> (or
+              missing the <code>admin</code> display role) even though your custom claim is verified.
+              Unrelated accounts are not affected.
+            </span>
+          </div>
+          <Link
+            to="/users"
+            className="text-xs font-medium underline underline-offset-2 text-accent shrink-0"
+          >
+            Sync my profile in Users →
+          </Link>
+        </Panel>
+      )}
+
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
           label="Pending approvals"
           value={pendingUsersQuery.isLoading ? "…" : pendingUsers}
-          sub="awaiting admin action"
+          sub="other accounts awaiting review"
           accent={pendingUsers > 0}
         />
         <StatCard

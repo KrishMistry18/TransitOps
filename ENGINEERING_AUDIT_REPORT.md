@@ -87,18 +87,23 @@ All **non-production automated checks passed**:
 
 ---
 
-## 3. Read-Only Production Compatibility Assessment
+## 3. Production Project Migration (`transitops-9d250`)
 
-> No production reads/writes or rule deployments were performed during this audit.
+- **Active Spark-plan Firebase project:** `transitops-9d250` (`https://transitops-9d250-default-rtdb.asia-southeast1.firebasedatabase.app`).
+- **Status reported by owner:** Hardened RTDB security rules deployed, trusted `admin: true` custom claim verified, local `.env` configured, and administrator login working.
+- **Follow-up hardening completed:**
+  - Updated [`.env.example`](.env.example) to reference `transitops-9d250` with placeholder values for private/app-specific fields (zero real keys printed or committed).
+  - Updated [`scripts/set-admin-claim.mjs`](scripts/set-admin-claim.mjs) to use modern modular Firebase Admin SDK imports (`firebase-admin/app`, `firebase-admin/auth`), explicit `project_id` verification (`--project`), and `--dry-run` support.
+  - Upgraded [`seed-data.mjs`](seed-data.mjs) to be strictly **non-destructive**: validates all 28 linked synthetic records and foreign-key/capacity/license/conflict relationships with Zod, verifies explicit target project `transitops-9d250`, requires `--confirm-production` for non-emulator writes, requires the verified `admin: true` custom claim, refuses to overwrite any non-empty operational collection, and writes records + actor-bound `audit_logs` atomically via multi-path `update()`.
+  - Fixed the **pending approval = 1** admin dashboard root cause: if an admin signed up before receiving the `{ admin: true }` custom claim, their own `user_profiles/{uid}` record retained `status: "pending"` / `roles: ["viewer"]`. `AdminOverview` now counts only *other* pending non-admin accounts and displays an actionable notice if the admin's own profile record needs syncing, and `Users` provides a **Mark my profile approved** action strictly scoped to `currentUser.uid` (never touching unrelated accounts).
 
-Before deploying `database.rules.json` to production (`transitops-49dd4`), verify the following in the Firebase Console:
+### Legacy Compatibility Notes (If Migrating Existing Data)
 
 1. **Legacy `roles` value `"manager"`:** Old `auth-context.tsx` mapped `"manager"` alongside `"fleet_manager"`. The hardened rules accept only `admin`, `fleet_manager`, `financial_analyst`, `driver`, and `viewer`. Migrate any existing `user_profiles/*/roles/0 == "manager"` records to `"fleet_manager"`.
-2. **Existing admin account:** The hardcoded email bypass is gone. Before deploying rules, the production admin UID must be granted `{ admin: true }` via `scripts/set-admin-claim.mjs` and re-authenticated.
-3. **Existing `driver` accounts:** Approved users with `roles/0 == "driver"` will see an empty state until an admin links `user_profiles/{uid}/driver_id` to their corresponding `drivers/{driverId}` record in `/users`.
+2. **Existing admin account:** The hardcoded email bypass is gone. Before deploying rules on any environment, the admin UID must hold `{ admin: true }` via `scripts/set-admin-claim.mjs` and re-authenticate.
+3. **Existing `driver` accounts:** Approved users with `roles/0 == "driver"` see an empty state until an admin links `user_profiles/{uid}/driver_id` to their corresponding `drivers/{driverId}` record in `/users`.
 4. **Existing `fuel_logs` / `trips` records:** Records missing `driver_id` remain visible to Admin/Fleet Manager/Financial Analyst/Viewer, but are intentionally hidden from driver-scoped queries until assigned.
-5. **Existing `vehicles`, `drivers`, `fuel_logs`, `maintenance_logs` records:** Any legacy rows with negative numbers, non-ISO dates (not `YYYY-MM-DD`), or unrecognized status strings will fail future writes under `.validate` rules until corrected.
-6. **Existing `data/*.csv` fixture note:** `data/trips.csv` contains no `vehicle_id` or `driver_id` links; `seed-data.mjs` now maps `fuel_logs` and `maintenance_logs` by vehicle registration to generated vehicle IDs.
+5. **Existing operational records:** Any legacy rows with negative numbers, non-ISO dates (not `YYYY-MM-DD`), or unrecognized status strings fail future writes under `.validate` rules until corrected.
 
 ---
 
@@ -112,6 +117,7 @@ Before deploying `database.rules.json` to production (`transitops-49dd4`), verif
 | Unit: CSV validation & formula injection | `npm run test` (`tests/csv.test.ts`) | Pass — 5 / 5 tests |
 | Unit: Demo isolation & credential hygiene | `npm run test` (`tests/demo-isolation.test.ts`) | Pass — 3 / 3 tests |
 | Firebase RTDB Emulator security rules | `npm run test:rules` (`tests/security.rules.test.ts`) | Pass — 8 / 8 tests |
+| Non-destructive seeder on Auth + RTDB Emulators | `firebase emulators:exec --only auth,database` | Pass — 8 / 8 checks (28 linked records + 28 `audit_logs`; second run refused to overwrite; wrong project/no claim/no flag refused) |
 | Production build (Nitro Vercel preset) | `npm run build` | Pass — `.vercel/output` generated |
 | Playwright UI (Chrome, 1440×900 & 390×844) | `verify-ui.mjs` | Pass — 32 / 32 checks, 0 console errors, 0 page errors, 0 horizontal overflow |
 

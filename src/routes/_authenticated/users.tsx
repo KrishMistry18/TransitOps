@@ -145,6 +145,23 @@ function UserManagement() {
     }
   }
 
+  async function syncOwnAdminProfile(target: AppUser) {
+    if (target.uid !== currentUser?.uid) return;
+    setBusy(target.uid + "sync");
+    try {
+      await adminUpdateUserProfile({
+        uid: target.uid,
+        action: "APPROVE",
+        patch: { status: "approved", roles: ["admin"] },
+      });
+      toast.success("Your own admin profile record is now marked approved.");
+    } catch (e: any) {
+      toast.error(e.message ?? "Failed to sync own profile");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   const pending = users.filter((u) => u.status === "pending");
   const others = users.filter((u) => u.status !== "pending");
 
@@ -194,6 +211,7 @@ function UserManagement() {
                 onReject={() => setStatus(u, "rejected")}
                 onRoleChange={(role) => changeRole(u, role)}
                 onDriverLink={(id) => linkDriver(u, id)}
+                onSyncSelf={() => syncOwnAdminProfile(u)}
               />
             ))}
           </div>
@@ -222,6 +240,7 @@ function UserManagement() {
                 onReject={() => setStatus(u, "rejected")}
                 onRoleChange={(role) => changeRole(u, role)}
                 onDriverLink={(id) => linkDriver(u, id)}
+                onSyncSelf={() => syncOwnAdminProfile(u)}
               />
             ))}
           </div>
@@ -240,6 +259,7 @@ function UserRow({
   onReject,
   onRoleChange,
   onDriverLink,
+  onSyncSelf,
 }: {
   user: AppUser;
   drivers: { id: string; name: string; license_number: string }[];
@@ -249,9 +269,11 @@ function UserRow({
   onReject: () => void;
   onRoleChange: (role: AppRole) => void;
   onDriverLink: (driverId: string | null) => void;
+  onSyncSelf: () => void;
 }) {
   const isApproved = user.status === "approved";
   const isAdminAccount = user.roles.includes("admin") || isSelf;
+  const selfNeedsSync = isSelf && (user.status !== "approved" || !user.roles.includes("admin"));
   const roleLabel = ROLE_LABELS[user.roles[0]] ?? user.roles[0] ?? "viewer";
   const statusStyle = STATUS_STYLES[user.status ?? "pending"] ?? "bg-muted text-muted-foreground";
 
@@ -337,9 +359,21 @@ function UserRow({
           </>
         )}
 
-        {isAdminAccount && (
+        {isAdminAccount && selfNeedsSync && (
+          <Button
+            size="sm"
+            variant="outline"
+            className="gap-1.5 text-accent border-accent/40 hover:bg-accent-soft shrink-0"
+            disabled={!!busy}
+            onClick={onSyncSelf}
+          >
+            <CheckCircle className="h-3.5 w-3.5" /> Mark my profile approved
+          </Button>
+        )}
+
+        {isAdminAccount && !selfNeedsSync && (
           <span className="text-[10px] uppercase tracking-wider text-accent shrink-0">
-            Claim-managed
+            {isSelf ? "You (claim-managed)" : "Claim-managed"}
           </span>
         )}
       </div>
